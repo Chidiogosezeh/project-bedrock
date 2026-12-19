@@ -10,8 +10,10 @@ permissions:
   id-token: write
   contents: read
 
-
-cat >> .github/workflows/deploy.yml <<'EOF'
+env:
+  AWS_REGION: us-east-1
+  ROLE_ARN: arn:aws:iam::462263707924:role/bedrock-github-actions
+  PREFIX: 462263707924.dkr.ecr.us-east-1.amazonaws.com/project-bedrock
 
 jobs:
   build:
