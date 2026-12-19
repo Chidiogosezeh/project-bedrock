@@ -106,7 +106,7 @@ data "aws_iam_policy_document" "github_assume" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:Chidiogosezeh/project-bedrock:*"]
+      values   = ["repo:Chidiogosezeh/project-bedrock:*", "repo:Chidiogosezeh@278189932/project-bedrock@1502727532:*"]
     }
   }
 }
