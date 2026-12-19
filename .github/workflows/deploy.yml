@@ -46,6 +46,7 @@ jobs:
           context: ${{ matrix.context }}
           platforms: linux/amd64
           push: true
+          provenance: false
           tags: ${{ env.PREFIX }}/${{ matrix.name }}:${{ github.sha }}
 
   deploy:
