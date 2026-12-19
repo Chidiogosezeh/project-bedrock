@@ -1,0 +1,102 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "helm/**", "k8s/**"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+
+cat >> .github/workflows/deploy.yml <<'EOF'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: adservice, context: src/adservice }
+          - { name: cartservice, context: src/cartservice/src }
+          - { name: checkoutservice, context: src/checkoutservice }
+          - { name: currencyservice, context: src/currencyservice }
+          - { name: emailservice, context: src/emailservice }
+          - { name: frontend, context: src/frontend }
+          - { name: loadgenerator, context: src/loadgenerator }
+          - { name: paymentservice, context: src/paymentservice }
+          - { name: productcatalogservice, context: src/productcatalogservice }
+          - { name: recommendationservice, context: src/recommendationservice }
+          - { name: shippingservice, context: src/shippingservice }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.PREFIX }}/${{ matrix.name }}:${{ github.sha }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Connect to the cluster
+        run: aws eks update-kubeconfig --name project-bedrock-cluster --region us-east-1
+      - name: Install the Load Balancer Controller
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=tag:Name,Values=project-bedrock-vpc --query 'Vpcs[0].VpcId' --output text)
+          helm repo add eks https://aws.github.io/eks-charts
+          helm repo update
+          helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
+            -n kube-system \
+            --set clusterName=project-bedrock-cluster \
+            --set region=us-east-1 \
+            --set vpcId="$VPC_ID" \
+            --set serviceAccount.create=true \
+            --set serviceAccount.name=aws-load-balancer-controller \
+            --wait --timeout 10m
+      - name: Deploy the shop
+        run: |
+          TAG=${{ github.sha }}
+          REDIS=$(aws secretsmanager get-secret-value --secret-id project-bedrock/cart-redis \
+            --query SecretString --output text)
+          helm upgrade --install onlineboutique ./helm-chart \
+            -n online-boutique --create-namespace \
+            -f helm/values-eks.yaml \
+            --set images.repository="$PREFIX" \
+            --set images.tag="$TAG" \
+            --set cartDatabase.connectionString="$REDIS" \
+            --wait --timeout 10m
+      - name: Apply the ingress
+        run: kubectl apply -f k8s/ingress.yaml
+      - name: Fail unless the shop is healthy
+        run: |
+          ALB=""
+          for i in $(seq 1 60); do
+            ALB=$(kubectl get ingress boutique-ingress -n online-boutique -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            [ -n "$ALB" ] && break
+            sleep 10
+          done
+          echo "ALB address: $ALB"
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://$ALB/_healthz" || true)
+            echo "healthz: $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          exit 1
